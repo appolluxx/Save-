@@ -11,15 +11,11 @@
  */
 
 import { ACTION_TYPES, KRATHONG_EVENT } from '@saveraks/shared/constants';
-import {
-  krathongRedemptionSchema,
-  marketplacePurchaseSchema,
-} from '@saveraks/shared/schemas';
+import { marketplacePurchaseSchema } from '@saveraks/shared/schemas';
 import { prisma } from '../config/prisma.js';
 import { env } from '../config/env.js';
 import { AppError } from '../middlewares/error.middleware.js';
 import {
-  generateKrathongVoucherCode,
   generateVoucherCode,
 } from '../services/auth.service.js';
 
@@ -242,213 +238,7 @@ export async function purchaseItem(req, res, next) {
 }
 
 /**
- * Returns verified PET/CAN scan totals and event progress for the current user.
- * Only approved scans count toward redemption; pending scans are shown separately.
- * GET /api/marketplace/krathong/progress
- */
-export async function getKrathongProgress(req, res, next) {
-  try {
-    const rows = await prisma.ecoAction.groupBy({
-      by: ['type', 'status'],
-      where: {
-        userId: req.user.id,
-        type: { in: Object.values(KRATHONG_ACTION_TYPES) },
-        status: { in: ['APPROVED', 'PENDING'] },
-      },
-      _count: { id: true },
-    });
-
-    const materials = Object.fromEntries(
-      Object.entries(KRATHONG_EVENT.materials).map(([materialType, material]) => [
-        materialType,
-        {
-          approvedCount: 0,
-          pendingCount: 0,
-          requiredCount: material.quantity,
-          remainingCount: material.quantity,
-          eligible: false,
-        },
-      ]),
-    );
-
-    for (const row of rows) {
-      const materialType = KRATHONG_MATERIAL_BY_ACTION_TYPE[row.type];
-      if (!materialType) continue;
-      if (row.status === 'APPROVED') materials[materialType].approvedCount = row._count.id;
-      if (row.status === 'PENDING') materials[materialType].pendingCount = row._count.id;
-    }
-
-    for (const material of Object.values(materials)) {
-      material.remainingCount = Math.max(0, material.requiredCount - material.approvedCount);
-      material.eligible = material.remainingCount === 0;
-    }
-
-    res.status(200).json({ success: true, data: { materials } });
-  } catch (error) {
-    next(error);
-  }
-}
-
-/**
- * Creates one persistent, no-points Krathong event voucher per user.
- * POST /api/marketplace/krathong/redeem
- */
-export async function redeemKrathongEvent(req, res, next) {
-  try {
-    ensureRedemptionsEnabled();
-    ensureRewardEligibility(req.user);
-    const userId = req.user.id;
-    const { materialType } = krathongRedemptionSchema.parse(req.body);
-    const redemptionWhere = {
-      userId_eventKey: { userId, eventKey: KRATHONG_EVENT.key },
-    };
-
-    const existing = await prisma.eventRedemption.findUnique({ where: redemptionWhere });
-    const requestedCount = await getApprovedKrathongCount(userId, materialType);
-    const canSwitchPendingVoucher = existing?.status === 'PENDING' &&
-      existing.materialType !== materialType &&
-      isKrathongMaterialEligible(materialType, requestedCount);
-    const eligibleMaterialType = canSwitchPendingVoucher
-      ? materialType
-      : existing && existing.status !== 'CANCELLED'
-        ? existing.materialType
-        : materialType;
-    const material = KRATHONG_EVENT.materials[eligibleMaterialType];
-    const approvedCount = eligibleMaterialType === materialType
-      ? requestedCount
-      : await getApprovedKrathongCount(userId, eligibleMaterialType);
-
-    if (!isKrathongMaterialEligible(eligibleMaterialType, approvedCount)) {
-      if (existing?.status === 'PENDING') {
-        await prisma.eventRedemption.updateMany({
-          where: { id: existing.id, status: 'PENDING' },
-          data: { status: 'CANCELLED' },
-        });
-      }
-      throw new AppError(
-        400,
-        `ต้องมีรายการสแกน ${material.label} ที่ได้รับอนุมัติอย่างน้อย ${material.quantity} ชิ้น (ขณะนี้ ${approvedCount} ชิ้น)`,
-        'KRATHONG_REQUIREMENT_NOT_MET',
-      );
-    }
-
-    if (existing && existing.status !== 'CANCELLED' && !canSwitchPendingVoucher) {
-      res.status(200).json({
-        success: true,
-        data: { redemption: mapKrathongRedemption(existing) },
-        message: 'คุณมีสิทธิ์แลกกระทงแล้ว ใช้รหัสเดิมได้ที่แท็บคูปองของฉัน',
-      });
-      return;
-    }
-
-    if (canSwitchPendingVoucher) {
-      const switchedRedemption = await prisma.eventRedemption.update({
-        where: { id: existing.id },
-        data: {
-          materialType,
-          redemptionCode: generateKrathongVoucherCode(),
-        },
-      });
-      res.status(200).json({
-        success: true,
-        data: { redemption: mapKrathongRedemption(switchedRedemption) },
-        message: 'เงื่อนไขวัสดุครบแล้ว ใช้รหัสแลกกระทงใหม่ได้',
-      });
-      return;
-    }
-
-    if (existing?.status === 'CANCELLED') {
-      const reactivatedRedemption = await prisma.eventRedemption.update({
-        where: { id: existing.id },
-        data: {
-          materialType,
-          redemptionCode: generateKrathongVoucherCode(),
-          status: 'PENDING',
-          claimedAt: null,
-        },
-      });
-      res.status(200).json({
-        success: true,
-        data: { redemption: mapKrathongRedemption(reactivatedRedemption) },
-        message: 'ครบเงื่อนไขแล้ว ใช้รหัสแลกกระทงใหม่ได้',
-      });
-      return;
-    }
-
-    let redemption;
-    try {
-      redemption = await prisma.eventRedemption.create({
-        data: {
-          userId,
-          eventKey: KRATHONG_EVENT.key,
-          materialType,
-          redemptionCode: generateKrathongVoucherCode(),
-        },
-      });
-    } catch (error) {
-      // The database constraint protects the one-voucher limit if the user taps twice.
-      if (error?.code === 'P2002') {
-        const concurrentRedemption = await prisma.eventRedemption.findUnique({
-          where: redemptionWhere,
-        });
-        const concurrentCount = concurrentRedemption
-          ? await getApprovedKrathongCount(userId, concurrentRedemption.materialType)
-          : 0;
-        if (
-          concurrentRedemption &&
-          concurrentRedemption.status !== 'CANCELLED' &&
-          isKrathongMaterialEligible(concurrentRedemption.materialType, concurrentCount)
-        ) {
-          res.status(200).json({
-            success: true,
-            data: { redemption: mapKrathongRedemption(concurrentRedemption) },
-            message: 'คุณมีสิทธิ์แลกกระทงแล้ว ใช้รหัสเดิมได้ที่แท็บคูปองของฉัน',
-          });
-          return;
-        }
-        if (
-          concurrentRedemption?.status === 'CANCELLED' &&
-          isKrathongMaterialEligible(concurrentRedemption.materialType, concurrentCount)
-        ) {
-          const reactivatedRedemption = await prisma.eventRedemption.update({
-            where: { id: concurrentRedemption.id },
-            data: {
-              redemptionCode: generateKrathongVoucherCode(),
-              status: 'PENDING',
-              claimedAt: null,
-            },
-          });
-          res.status(200).json({
-            success: true,
-            data: { redemption: mapKrathongRedemption(reactivatedRedemption) },
-            message: 'ครบเงื่อนไขแล้ว ใช้รหัสแลกกระทงใหม่ได้',
-          });
-          return;
-        }
-        if (concurrentRedemption && !isKrathongMaterialEligible(concurrentRedemption.materialType, concurrentCount)) {
-          const concurrentMaterial = KRATHONG_EVENT.materials[concurrentRedemption.materialType];
-          throw new AppError(
-            400,
-            `ต้องมีรายการสแกน ${concurrentMaterial.label} ที่ได้รับอนุมัติอย่างน้อย ${concurrentMaterial.quantity} ชิ้น (ขณะนี้ ${concurrentCount} ชิ้น)`,
-            'KRATHONG_REQUIREMENT_NOT_MET',
-          );
-        }
-      }
-      throw error;
-    }
-
-    res.status(201).json({
-      success: true,
-      data: { redemption: mapKrathongRedemption(redemption) },
-      message: 'สร้างรหัสแลกกระทงสำเร็จ แสดงรหัสนี้ให้เจ้าหน้าที่ตรวจวัสดุ',
-    });
-  } catch (error) {
-    next(error);
-  }
-}
-
-/**
- * Returns current user's marketplace and event redemption vouchers.
+ * Returns current user's reward vouchers and any previously issued event vouchers.
  * GET /api/marketplace/redemptions
  */
 export async function getMyRedemptions(req, res, next) {
@@ -486,19 +276,13 @@ export async function getMyRedemptions(req, res, next) {
       isEvent: false,
     }));
 
-    const visibleEventRedemptions = await Promise.all(
-      eventRedemptions.map(async (redemption) => {
-        if (!['PENDING', 'CLAIMED'].includes(redemption.status)) return null;
-        const approvedCount = await getApprovedKrathongCount(req.user.id, redemption.materialType);
-        return isKrathongMaterialEligible(redemption.materialType, approvedCount)
-          ? redemption
-          : null;
-      }),
-    );
+    const historicalEventVouchers = eventRedemptions
+      .filter((redemption) => ['PENDING', 'CLAIMED'].includes(redemption.status))
+      .map(mapKrathongRedemption);
 
     res.status(200).json({
       success: true,
-      data: [...rewardVouchers, ...visibleEventRedemptions.filter(Boolean).map(mapKrathongRedemption)].sort(
+      data: [...rewardVouchers, ...historicalEventVouchers].sort(
         (a, b) => new Date(b.createdAt) - new Date(a.createdAt),
       ),
     });

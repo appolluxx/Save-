@@ -78,16 +78,6 @@ const marketplaceRouter = Router();
 marketplaceRouter.get('/availability', marketplaceController.getAvailability);
 marketplaceRouter.get('/items', marketplaceController.listItems);
 marketplaceRouter.post('/purchase', authenticate, marketplaceController.purchaseItem);
-marketplaceRouter.get(
-  '/krathong/progress',
-  authenticate,
-  marketplaceController.getKrathongProgress,
-);
-marketplaceRouter.post(
-  '/krathong/redeem',
-  authenticate,
-  marketplaceController.redeemKrathongEvent,
-);
 marketplaceRouter.get('/redemptions', authenticate, marketplaceController.getMyRedemptions);
 marketplaceRouter.patch(
   '/redemptions/:code/claim',
