@@ -69,6 +69,12 @@ const envSchema = z.object({
     .string()
     .min(16, 'STAFF_INVITE_SECRET must be at least 16 characters long')
     .default('surasak_staff_secret_2026'),
+
+  // Keep new redemptions closed until rewards are ready for live use.
+  REDEMPTIONS_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
   
   // CORS Security (Accepts wildcard * or comma-separated domains)
   CORS_ALLOWED_ORIGINS: z

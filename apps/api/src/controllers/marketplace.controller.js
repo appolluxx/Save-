@@ -16,6 +16,7 @@ import {
   marketplacePurchaseSchema,
 } from '@saveraks/shared/schemas';
 import { prisma } from '../config/prisma.js';
+import { env } from '../config/env.js';
 import { AppError } from '../middlewares/error.middleware.js';
 import {
   generateKrathongVoucherCode,
@@ -34,6 +35,23 @@ function ensureRewardEligibility(user) {
   if (user.userGroup === 'EXTERNAL') {
     throw new AppError(403, 'บัญชีบุคคลภายนอกสะสมคะแนนได้ แต่ยังแลกรางวัลไม่ได้', 'REDEMPTION_NOT_ALLOWED');
   }
+}
+
+function ensureRedemptionsEnabled() {
+  if (!env.REDEMPTIONS_ENABLED) {
+    throw new AppError(503, 'ระบบแลกรางวัลยังไม่พร้อมใช้งานในขณะนี้', 'REDEMPTIONS_UNAVAILABLE');
+  }
+}
+
+/**
+ * Reports whether live reward redemption is currently available.
+ * GET /api/marketplace/availability
+ */
+export async function getAvailability(req, res) {
+  res.status(200).json({
+    success: true,
+    data: { redemptionsEnabled: env.REDEMPTIONS_ENABLED },
+  });
 }
 
 export function isKrathongMaterialEligible(materialType, approvedCount) {
@@ -106,6 +124,7 @@ export async function listItems(req, res, next) {
  */
 export async function purchaseItem(req, res, next) {
   try {
+    ensureRedemptionsEnabled();
     ensureRewardEligibility(req.user);
     const userId = req.user.id;
     const { rewardItemId } = marketplacePurchaseSchema.parse(req.body);
@@ -276,6 +295,7 @@ export async function getKrathongProgress(req, res, next) {
  */
 export async function redeemKrathongEvent(req, res, next) {
   try {
+    ensureRedemptionsEnabled();
     ensureRewardEligibility(req.user);
     const userId = req.user.id;
     const { materialType } = krathongRedemptionSchema.parse(req.body);

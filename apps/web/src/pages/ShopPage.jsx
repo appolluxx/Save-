@@ -21,6 +21,9 @@ export function ShopPage() {
   const [items, setItems] = useState([]);
   const [redemptions, setRedemptions] = useState([]);
   const [eventProgress, setEventProgress] = useState(null);
+  const [redemptionsEnabled, setRedemptionsEnabled] = useState(false);
+  const [availabilityLoaded, setAvailabilityLoaded] = useState(false);
+  const [showUnavailableModal, setShowUnavailableModal] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState(null);
@@ -50,11 +53,18 @@ export function ShopPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     setError('');
-    const [catalogResult, redemptionResult, progressResult] = await Promise.allSettled([
-      api.get('/api/marketplace/items'),
-      api.get('/api/marketplace/redemptions'),
-      api.get('/api/marketplace/krathong/progress'),
-    ]);
+    const [availabilityResult, catalogResult, redemptionResult, progressResult] =
+      await Promise.allSettled([
+        api.get('/api/marketplace/availability'),
+        api.get('/api/marketplace/items'),
+        api.get('/api/marketplace/redemptions'),
+        api.get('/api/marketplace/krathong/progress'),
+      ]);
+    const canRedeem =
+      availabilityResult.status === 'fulfilled' &&
+      availabilityResult.value.data?.redemptionsEnabled === true;
+    setRedemptionsEnabled(canRedeem);
+    setAvailabilityLoaded(true);
     if (catalogResult.status === 'fulfilled')
       setItems(Array.isArray(catalogResult.value.data) ? catalogResult.value.data : []);
     else setError(catalogResult.reason?.message || 'โหลดรายการแลกของไม่สำเร็จ');
@@ -81,8 +91,12 @@ export function ShopPage() {
     loadData();
   }, [loadData]);
 
+  useEffect(() => {
+    if (availabilityLoaded && !redemptionsEnabled) setShowUnavailableModal(true);
+  }, [availabilityLoaded, redemptionsEnabled]);
+
   const purchase = async () => {
-    if (!selectedItem) return;
+    if (!selectedItem || !redemptionsEnabled || isExternal) return;
     setPurchasing(true);
     setError('');
     setNotice(null);
@@ -104,6 +118,8 @@ export function ShopPage() {
 
   const redeemKrathong = async () => {
     if (
+      !redemptionsEnabled ||
+      isExternal ||
       !selectedEventMaterial ||
       !eventProgress?.[selectedEventMaterial]?.eligible ||
       krathongRedemption
@@ -134,6 +150,48 @@ export function ShopPage() {
 
   return (
     <div className="page-stack">
+      {showUnavailableModal && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setShowUnavailableModal(false);
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="redemptions-unavailable-title"
+            className="modal-card relative"
+          >
+            <button
+              type="button"
+              onClick={() => setShowUnavailableModal(false)}
+              aria-label="ปิดหน้าต่างแจ้งเตือน"
+              className="absolute right-4 top-4 rounded-full p-2 text-brand-muted hover:bg-brand-soft"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <span className="grid h-12 w-12 place-items-center rounded-2xl bg-amber-100 text-amber-800">
+              <AlertCircle className="h-6 w-6" />
+            </span>
+            <h2 id="redemptions-unavailable-title" className="mt-4 text-lg font-black">
+              ระบบแลกรางวัลยังไม่พร้อมใช้งาน
+            </h2>
+            <p className="mt-2 text-sm leading-relaxed text-brand-body">
+              ขณะนี้ยังแลกของหรือสร้างรหัสคูปองใหม่ไม่ได้ คุณยังดูรายการรางวัลและคะแนนสะสมได้ตามปกติ
+              คะแนนของคุณยังอยู่ในบัญชี
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowUnavailableModal(false)}
+              className="button-primary mt-5 w-full justify-center"
+            >
+              เข้าใจแล้ว
+            </button>
+          </section>
+        </div>
+      )}
       <PageHeader
         eyebrow="COMMUNITY REWARDS"
         title="ร้านค้าสวัสดิการ"
@@ -205,9 +263,11 @@ export function ShopPage() {
 
       {tab === 'catalog' ? (
         <section className="page-enter">
-          {isExternal && (
+          {(!redemptionsEnabled || isExternal) && (
             <p className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-900">
-              บัญชีบุคคลภายนอกสะสมคะแนนได้ แต่ยังไม่สามารถแลกรางวัลได้
+              {!redemptionsEnabled
+                ? 'ระบบแลกรางวัลยังไม่พร้อมใช้งาน ขณะนี้แลกของหรือสร้างรหัสคูปองใหม่ไม่ได้'
+                : 'บัญชีบุคคลภายนอกสะสมคะแนนได้ แต่ยังไม่สามารถแลกรางวัลได้'}
             </p>
           )}
           <KrathongEventCard
@@ -215,6 +275,7 @@ export function ShopPage() {
             progress={eventProgress}
             disabled={loading || redeemingEvent}
             isExternal={isExternal}
+            redemptionsEnabled={redemptionsEnabled}
             onSelectMaterial={setSelectedEventMaterial}
           />
 
@@ -278,15 +339,22 @@ export function ShopPage() {
                       </span>
                       <button
                         type="button"
-                        disabled={isExternal || item.stock <= 0 || Number(user?.points || 0) < Number(item.cost)}
+                        disabled={
+                          !redemptionsEnabled ||
+                          isExternal ||
+                          item.stock <= 0 ||
+                          Number(user?.points || 0) < Number(item.cost)
+                        }
                         onClick={() => setSelectedItem(item)}
                         className="button-primary !px-3 !py-2 text-[11px] disabled:cursor-not-allowed disabled:opacity-45"
                       >
-                        {isExternal
-                          ? 'ยังแลกรางวัลไม่ได้'
-                          : Number(user?.points || 0) < Number(item.cost)
-                            ? 'แต้มไม่พอ'
-                            : 'แลกรางวัล'}
+                        {!redemptionsEnabled
+                          ? 'ยังไม่เปิดให้แลก'
+                          : isExternal
+                            ? 'ยังแลกรางวัลไม่ได้'
+                            : Number(user?.points || 0) < Number(item.cost)
+                              ? 'แต้มไม่พอ'
+                              : 'แลกรางวัล'}
                       </button>
                     </div>
                   </div>
@@ -501,7 +569,14 @@ export function ShopPage() {
   );
 }
 
-function KrathongEventCard({ redemption, progress, disabled, isExternal, onSelectMaterial }) {
+function KrathongEventCard({
+  redemption,
+  progress,
+  disabled,
+  isExternal,
+  redemptionsEnabled,
+  onSelectMaterial,
+}) {
   const selectedMaterial = redemption
     ? KRATHONG_EVENT.materials[redemption.materialType]
     : null;
@@ -604,11 +679,11 @@ function KrathongEventCard({ redemption, progress, disabled, isExternal, onSelec
               {materialProgress?.eligible && !redemption && !isExternal && (
                 <button
                   type="button"
-                  disabled={disabled}
+                  disabled={disabled || !redemptionsEnabled}
                   onClick={() => onSelectMaterial(materialType)}
                   className="button-primary mt-2 w-full justify-center !px-2 !py-2 text-[11px] disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  แลกด้วย {material.label}
+                  {redemptionsEnabled ? `แลกด้วย ${material.label}` : 'ระบบยังไม่เปิดให้แลก'}
                 </button>
               )}
             </article>

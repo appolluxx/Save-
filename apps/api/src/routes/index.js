@@ -75,6 +75,7 @@ apiRouter.use('/actions', actionsRouter);
 // 4. Marketplace Routes (/api/marketplace)
 // ---------------------------------------------------------------------------
 const marketplaceRouter = Router();
+marketplaceRouter.get('/availability', marketplaceController.getAvailability);
 marketplaceRouter.get('/items', marketplaceController.listItems);
 marketplaceRouter.post('/purchase', authenticate, marketplaceController.purchaseItem);
 marketplaceRouter.get(
